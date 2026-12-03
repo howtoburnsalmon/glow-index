@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>光る索引 ― RAGの「R」をシェーダーにやらせる</title>
+<style>
+:root {
+  --paper: #f7f4ec; --ink: #23211d; --muted: #6d685e; --faint: #e3ddcf; --panel: #efeadf;
+  --void: #c8442a; --crowd: #2b4a7e; --glow: 200, 68, 42;
+  --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Noto Sans Mono CJK JP", monospace;
+  --serif: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", Georgia, serif;
+  --sans: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", "Segoe UI", sans-serif;
+  color-scheme: light; box-sizing: border-box;
+  padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #171614; --ink: #ebe7dd; --muted: #a39d90; --faint: #34312b; --panel: #211f1b;
+    --void: #ef6a4c; --crowd: #7ea3e0; --glow: 239, 106, 76; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #171614; --ink: #ebe7dd; --muted: #a39d90; --faint: #34312b; --panel: #211f1b;
+  --void: #ef6a4c; --crowd: #7ea3e0; --glow: 239, 106, 76; color-scheme: dark;
+}
+*, *::before, *::after { box-sizing: inherit; }
+html { scroll-padding-top: env(safe-area-inset-top, 0px); }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.75 var(--sans); }
+main { max-width: 64rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; display: flex; flex-direction: column; gap: 1.75rem; }
+a { color: inherit; text-underline-offset: .2em; }
+.badge { display: inline-block; font-size: .8rem; letter-spacing: .08em; color: var(--void); border: 1px solid var(--void); padding: .1rem .6rem; }
+h1 { font: 400 clamp(2.2rem, 6vw, 3.2rem)/1.15 var(--serif); margin: .75rem 0 0; letter-spacing: .05em; }
+h2 { font: 400 1.25rem/1.4 var(--serif); margin: 0 0 .5rem; }
+.kicker { margin: .25rem 0 0; color: var(--muted); }
+.rule { margin: 1.25rem 0 0; max-width: 40em; }
+.search { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+input[type="search"] { font: inherit; color: inherit; flex: 1 1 16rem; min-width: 0; background: var(--paper); border: 1px solid var(--faint); padding: .6rem .8rem; }
+button { font: inherit; background: var(--ink); color: var(--paper); border: 0; padding: .6rem 1.1rem; cursor: pointer; letter-spacing: .04em; }
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .6rem; }
+.chip { background: transparent; color: var(--ink); border: 1px solid var(--faint); padding: .2rem .7rem; font-size: .85rem; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--void); outline-offset: 2px; }
+.meta { font: .8rem/1.6 var(--mono); color: var(--muted); margin: .5rem 0 0; min-height: 1.6em; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.2rem, 1fr)); gap: 3px; }
+.doc { position: relative; aspect-ratio: 1.6; padding: .35rem .45rem; border: 1px solid var(--faint); font-size: .72rem; line-height: 1.35; overflow: hidden; color: var(--muted);
+  background: rgba(var(--glow), var(--s, 0)); transition: background-color .35s ease-out, color .35s ease-out; }
+.doc.lit { color: var(--paper); }
+.doc.near { color: var(--ink); }
+.doc .rank { position: absolute; right: .3rem; bottom: .15rem; font: 600 .7rem/1 var(--mono); }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 2rem; }
+ol.hits { margin: 0; padding-left: 1.4rem; }
+ol.hits li { margin-bottom: .6rem; }
+ol.hits .p { font: 400 1.1rem/1.4 var(--serif); }
+ol.hits .m { color: var(--muted); font-size: .9rem; }
+ol.hits .sc { font: .75rem var(--mono); color: var(--void); margin-left: .4rem; }
+.empty { color: var(--muted); }
+pre { margin: 0; padding: .9rem 1rem; background: var(--panel); border: 1px solid var(--faint); overflow-x: auto; font: .8rem/1.6 var(--mono); }
+details summary { cursor: pointer; font: 400 1.1rem/1.4 var(--serif); margin-bottom: .5rem; }
+.note { color: var(--muted); font-size: .85rem; max-width: 44em; margin: 0; }
+footer { border-top: 1px solid var(--faint); padding-top: 1.25rem; color: var(--muted); font-size: .85rem; }
+footer p { margin: 0 0 .5rem; max-width: 46em; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <span class="badge">空白ガチャ 第2回 ・ rag × opengl</span>
+    <h1>光る索引</h1>
+    <p class="kicker">RAGの「R」を、シェーダーにやらせる</p>
+    <p class="rule">RAG（検索拡張生成）の前半、「質問に近い文書を探す」部分を、画面を描くためのフラグメントシェーダーの中で計算する。80個のことわざの1つ1つが1ピクセルになり、そのピクセルの「色」として質問との近さが計算される。近いものほど朱色に光る。</p>
+  </header>
+
+  <section aria-labelledby="q-label">
+    <div class="search">
+      <label id="q-label" for="q" class="note" style="flex-basis:100%">探したいことを書く（例：失敗、待つ、お金、準備、人付き合い）</label>
+      <input id="q" type="search" placeholder="たとえば「失敗してもあきらめない」" autocomplete="off">
+      <button id="go" type="button">光らせる</button>
+    </div>
+    <div class="chips" id="chips"></div>
+    <p class="meta" id="meta"></p>
+  </section>
+
+  <section aria-label="80個のことわざ。質問に近いものほど朱色に光る">
+    <div class="grid" id="grid"></div>
+  </section>
+
+  <div class="cols">
+    <section>
+      <h2>集めてきた文脈（上位5件）</h2>
+      <ol class="hits" id="hits"><li class="empty">まだ何も探していない</li></ol>
+    </section>
+    <section>
+      <details open>
+        <summary>実際に動いているシェーダー</summary>
+        <pre id="src"></pre>
+      </details>
+      <p class="note">各ことわざと意味の文章を、1文字と2文字ずつの切れ端（「失敗」「敗す」…）に分け、ことわざ側に出てくる切れ端の1つ1つを次元にして数えたものを、その文章の「向き」として使う。意味を理解する埋め込みモデルは使っていないので、言葉が重ならないと近いとは判断されない。そのかわり、全部がこのページの中で動き、どこにも送信されない。</p>
+    </section>
+  </div>
+
+  <footer>
+    <p>空白ガチャ：<a href="https://howtoburnsalmon.github.io/VoidMap/">空白地図</a> で引いた組を、その日のうちに形にする試み。第2回は rag × opengl（初版の地図で、予想どおりなら5件ほどあるはずの組が0件）。</p>
+    <p>確かめてみると、GitHubでは2つのtopicを両方持つリポジトリはスターの数を問わず0件、rag × webgl や rag × shader も0件だった。外を探すと、「RAGでシェーダーを書くのを手伝う」アシスタントや研究はすでにあった。ただ、逆向きの「シェーダーでRAGの検索をする」ものは見当たらなかったので、そこに一歩目を置いた。</p>
+  </footer>
+</main>
+
+<script>
+(() => {
+  const DOCS = [
+    ['猿も木から落ちる', '名人でも失敗することがある'],
+    ['石の上にも三年', 'つらくても辛抱して続ければ、いつか報われる'],
+    ['急がば回れ', '急ぐときほど、確実で安全な道を選んだほうが結局は早い'],
+    ['塵も積もれば山となる', '小さなものも積み重ねれば大きな成果になる'],
+    ['七転び八起き', '何度失敗しても、あきらめずに立ち上がる'],
+    ['弘法にも筆の誤り', 'どんな達人でも、ときには失敗する'],
+    ['河童の川流れ', '得意なことでも、油断すれば失敗する'],
+    ['百聞は一見に如かず', '何度も話を聞くより、一度自分の目で見るほうが確か'],
+    ['三人寄れば文殊の知恵', '平凡な人でも、集まって相談すれば良い知恵が出る'],
+    ['失敗は成功のもと', '失敗から学ぶことで、次の成功につながる'],
+    ['雨降って地固まる', 'もめごとのあと、かえって人間関係が安定する'],
+    ['犬も歩けば棒に当たる', '出歩けば思わぬ災難や幸運に出会う'],
+    ['井の中の蛙大海を知らず', '狭い世界にいて、広い世界を知らない'],
+    ['馬の耳に念仏', 'いくら言い聞かせても効き目がない'],
+    ['猫に小判', '価値のわからない人に貴重なものを与えても無駄'],
+    ['豚に真珠', '価値のわからない者に良いものを与えても意味がない'],
+    ['花より団子', '見た目の美しさより、実際の利益を選ぶ'],
+    ['好きこそ物の上手なれ', '好きなことは熱心にやるので上達が早い'],
+    ['習うより慣れろ', '教わるより、実際にやって慣れるほうが身につく'],
+    ['案ずるより産むが易し', '心配するより、やってみると案外たやすい'],
+    ['備えあれば憂いなし', 'ふだんから準備しておけば、いざというとき心配がない'],
+    ['後悔先に立たず', '終わったあとで悔やんでも取り返しがつかない'],
+    ['覆水盆に返らず', '一度起きたことは元には戻せない'],
+    ['時は金なり', '時間はお金と同じくらい大切'],
+    ['早起きは三文の徳', '朝早く起きると、何かしら良いことがある'],
+    ['二兎を追う者は一兎をも得ず', '欲張って二つを同時に狙うと、どちらも得られない'],
+    ['一石二鳥', '一つのことで二つの利益を得る'],
+    ['千里の道も一歩から', '大きな仕事も、手近な小さな一歩から始まる'],
+    ['ローマは一日にして成らず', '大きな事業は長い年月の積み重ねでできる'],
+    ['能ある鷹は爪を隠す', '本当に実力のある人は、それをひけらかさない'],
+    ['出る杭は打たれる', '目立つ人は、人から妬まれたり邪魔されたりする'],
+    ['郷に入っては郷に従え', '新しい土地では、その土地の習慣に合わせる'],
+    ['情けは人のためならず', '人に親切にすれば、巡り巡って自分に返ってくる'],
+    ['笑う門には福来る', 'いつも笑っている家には幸せがやって来る'],
+    ['灯台下暗し', '身近なことほど、かえって気づきにくい'],
+    ['知らぬが仏', '知らなければ、心穏やかでいられる'],
+    ['嘘も方便', '目的のためには、うそが必要になることもある'],
+    ['口は災いの元', 'うっかりした発言が、トラブルを招く'],
+    ['沈黙は金', '黙っていることが、ときに最善である'],
+    ['言わぬが花', 'はっきり言わないほうが、趣がある'],
+    ['良薬は口に苦し', 'ためになる忠告ほど、聞くのはつらい'],
+    ['医者の不養生', '人に説くことを、自分では実行していない'],
+    ['紺屋の白袴', '人のことに忙しく、自分のことには手が回らない'],
+    ['船頭多くして船山に上る', '指図する人が多すぎて、物事がおかしな方向に進む'],
+    ['木を見て森を見ず', '細かい部分にとらわれて、全体が見えていない'],
+    ['鉄は熱いうちに打て', '物事は、熱意や機会があるうちに行うべき'],
+    ['善は急げ', '良いと思ったことは、ためらわずすぐに実行する'],
+    ['果報は寝て待て', '幸運は、焦らずに待っていればやって来る'],
+    ['待てば海路の日和あり', 'じっと待っていれば、やがて良い機会が来る'],
+    ['棚から牡丹餅', '思いがけない幸運が舞い込む'],
+    ['瓢箪から駒', '冗談のつもりが、本当になってしまう'],
+    ['嘘から出た実', 'うそのつもりで言ったことが、偶然本当になる'],
+    ['寝耳に水', '不意の出来事に驚く'],
+    ['青天の霹靂', '突然起こる、思いもよらない大事件'],
+    ['対岸の火事', '自分には関係のない出来事として、気にかけない'],
+    ['他山の石', '他人の誤りや失敗も、自分を磨く手本になる'],
+    ['人のふり見て我がふり直せ', '他人の行いを見て、自分の行いを改める'],
+    ['類は友を呼ぶ', '似た者同士は自然と集まる'],
+    ['朱に交われば赤くなる', '人は付き合う相手によって良くも悪くも変わる'],
+    ['蛙の子は蛙', '子は親に似る'],
+    ['鳶が鷹を生む', '平凡な親から優れた子が生まれる'],
+    ['三つ子の魂百まで', '幼い頃の性格は、年をとっても変わらない'],
+    ['十人十色', '考えや好みは人によってそれぞれ違う'],
+    ['蓼食う虫も好き好き', '人の好みはさまざまで、理屈では測れない'],
+    ['住めば都', 'どんな場所でも、住み慣れればいいところになる'],
+    ['旅は道連れ世は情け', '旅には連れがいると心強く、世の中は思いやりが大切'],
+    ['かわいい子には旅をさせよ', '子どもは甘やかさず、苦労を経験させたほうがいい'],
+    ['石橋を叩いて渡る', '用心の上にも用心を重ねて行動する'],
+    ['転ばぬ先の杖', '失敗しないよう、前もって用心して準備しておく'],
+    ['虎穴に入らずんば虎子を得ず', '危険を冒さなければ、大きな成果は得られない'],
+    ['当たって砕けろ', '結果を恐れず、思い切ってやってみる'],
+    ['一寸の虫にも五分の魂', '小さく弱い者にも、それなりの意地や考えがある'],
+    ['窮鼠猫を噛む', '追い詰められた弱者が、強者に反撃する'],
+    ['泣き面に蜂', '悪いことの上に、さらに悪いことが重なる'],
+    ['弱り目に祟り目', '困っているときに、さらに災難が重なる'],
+    ['骨折り損のくたびれ儲け', '苦労したのに、疲れただけで成果がない'],
+    ['安物買いの銭失い', '安いものは質が悪く、結局お金を損する'],
+    ['只より高いものはない', 'ただでもらうと、あとで大きな見返りを求められる'],
+    ['枯れ木も山の賑わい', 'つまらないものでも、ないよりはまし'],
+    ['餅は餅屋', '物事はその道の専門家に任せるのがいちばん'],
+  ];
+  const N = DOCS.length;
+  const $ = (id) => document.getElementById(id);
+
+  // ---- 文章を「向き」にする: 1文字と2文字ずつの切れ端を数え、ことわざ側に出てくる切れ端だけを次元にする ----
+  const clean = (text) => text.replace(/[\s、。，．,.!?！？「」『』（）()・…]/g, '');
+  function grams(text) {
+    const t = clean(text); const g = [];
+    for (let i = 0; i < t.length; i++) { g.push([t[i], 0.2]); if (i + 1 < t.length) g.push([t.slice(i, i + 2), 1]); }
+    return g;
+  }
+  const VOCAB = new Map();
+  DOCS.forEach(([p, m]) => grams(p + m).forEach(([g]) => { if (!VOCAB.has(g)) VOCAB.set(g, VOCAB.size); }));
+  const D = Math.ceil(VOCAB.size / 4) * 4, TEX_W = D / 4;
+  function vec(text) {
+    const v = new Float32Array(D);
+    grams(text).forEach(([g, w]) => { const k = VOCAB.get(g); if (k != null) v[k] += w; });
+    let n = 0; for (const x of v) n += x * x; n = Math.sqrt(n) || 1;
+    for (let i = 0; i < D; i++) v[i] /= n;
+    return v;
+  }
+  const docVecs = DOCS.map(([p, m]) => vec(p + m));
+
+  // ---- シェーダー: 1ピクセル = 1文書。そのピクセルの色として、質問との内積を出す ----
+  const FRAG = `#version 300 es
+precision highp float;
+uniform sampler2D docs;   // 横${TEX_W} × 縦${N}: 文書ごとの${D}次元を、RGBAの4つずつ詰めたもの
+uniform sampler2D query;  // 横${TEX_W} × 縦1: 質問の${D}次元
+out vec4 color;
+void main() {
+  int doc = int(gl_FragCoord.x);   // このピクセルが担当する文書の番号
+  float s = 0.0;
+  for (int k = 0; k < ${TEX_W}; k++) {
+    s += dot(texelFetch(docs, ivec2(k, doc), 0), texelFetch(query, ivec2(k, 0), 0));
+  }
+  color = vec4(s, 0.0, 0.0, 1.0);  // 赤の明るさ = 質問との近さ
+}`;
+  const VERT = `#version 300 es
+void main() {
+  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+  $('src').textContent = FRAG;
+
+  let gpu = null;
+  function initGPU() {
+    const c = document.createElement('canvas'); c.width = N; c.height = 1;
+    const gl = c.getContext('webgl2');
+    if (!gl || !gl.getExtension('EXT_color_buffer_float')) return null;
+    const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, VERT)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FRAG)); gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+    const tex = (w, h, data) => {
+      const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, data);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      return t;
+    };
+    const all = new Float32Array(N * D); docVecs.forEach((v, i) => all.set(v, i * D));
+    const docsTex = tex(TEX_W, N, all);
+    const queryTex = tex(TEX_W, 1, new Float32Array(D));
+    const out = tex(N, 1, null);
+    const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, out, 0);
+    gl.useProgram(prog);
+    gl.uniform1i(gl.getUniformLocation(prog, 'docs'), 0); gl.uniform1i(gl.getUniformLocation(prog, 'query'), 1);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, docsTex);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, queryTex);
+    gl.viewport(0, 0, N, 1);
+    const px = new Float32Array(N * 4);
+    return {
+      run(q) {
+        gl.activeTexture(gl.TEXTURE1);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, TEX_W, 1, gl.RGBA, gl.FLOAT, q);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.readPixels(0, 0, N, 1, gl.RGBA, gl.FLOAT, px);
+        return Array.from({ length: N }, (_, i) => px[i * 4]);
+      },
+    };
+  }
+  try { gpu = initGPU(); } catch (e) { gpu = null; }
+  const cpu = (q) => docVecs.map((v) => { let s = 0; for (let i = 0; i < D; i++) s += v[i] * q[i]; return s; });
+
+  // ---- 表示 ----
+  const cells = DOCS.map(([p]) => {
+    const d = document.createElement('div'); d.className = 'doc'; d.title = p;
+    const t = document.createElement('span'); t.textContent = p;
+    const r = document.createElement('span'); r.className = 'rank';
+    d.append(t, r); $('grid').append(d); return { d, r };
+  });
+
+  function search(text) {
+    const q = text.trim();
+    if (!q) return;
+    const qv = vec(q);
+    const t0 = performance.now();
+    const sims = gpu ? gpu.run(qv) : cpu(qv);
+    const ms = performance.now() - t0;
+    const order = sims.map((s, i) => [s, i]).sort((a, b) => b[0] - a[0]);
+    const top = order[0][0];
+    const rank = new Map(order.slice(0, 5).map(([, i], k) => [i, k + 1]));
+    cells.forEach(({ d, r }, i) => {
+      const s = top > 0 ? Math.max(0, sims[i]) / top : 0;
+      d.style.setProperty('--s', (s * s).toFixed(3));
+      d.classList.toggle('lit', s * s > 0.55);
+      d.classList.toggle('near', s * s > 0.15 && s * s <= 0.55);
+      r.textContent = rank.has(i) && sims[i] > 0.08 ? rank.get(i) : '';
+    });
+    $('meta').textContent = gpu
+      ? `GPUで ${N}件 × ${D}次元 の内積を、1回の描画で計算した（読み出しまで ${ms.toFixed(2)} ms）`
+      : `この端末ではシェーダーで計算できなかったので、JavaScriptで同じ計算をした（${ms.toFixed(2)} ms）`;
+    const hits = order.slice(0, 5).filter(([s]) => s > 0.08);
+    const ol = $('hits'); ol.replaceChildren();
+    if (!hits.length) { const li = document.createElement('li'); li.className = 'empty'; li.textContent = '重なる言葉が見つからなかった。別の言い方で試してほしい'; ol.append(li); return; }
+    hits.forEach(([s, i]) => {
+      const li = document.createElement('li');
+      const p = document.createElement('div'); p.className = 'p'; p.textContent = DOCS[i][0];
+      const sc = document.createElement('span'); sc.className = 'sc'; sc.textContent = s.toFixed(3); p.append(sc);
+      const m = document.createElement('div'); m.className = 'm'; m.textContent = DOCS[i][1];
+      li.append(p, m); ol.append(li);
+    });
+  }
+
+  ['失敗', '待つ', 'お金', '準備', '人付き合い', '危険', '専門家'].forEach((w) => {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'chip'; b.textContent = w;
+    b.addEventListener('click', () => { $('q').value = w; search(w); });
+    $('chips').append(b);
+  });
+  $('go').addEventListener('click', () => search($('q').value));
+  $('q').addEventListener('keydown', (e) => { if (e.key === 'Enter') search($('q').value); });
+  $('meta').textContent = gpu ? 'シェーダーの準備ができた。何か探してみてほしい' : 'この端末ではシェーダーが使えないので、JavaScriptで代わりに計算する';
+})();
+</script>
+</body>
+</html>
